@@ -1,0 +1,46 @@
+name: Architecture integration check
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOCKERHUB_USER: krpv100
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare local secrets and build the KT4 API
+        run: |
+          umask 077
+          printf 'DOCKERHUB_USER=%s\nDB_PASSWORD=%s\n' "$DOCKERHUB_USER" "$(openssl rand -hex 20)" > .env
+          docker build -t "$DOCKERHUB_USER/devops-kt4-api:1.0" api-source
+      - name: Publish Docker Hub image if token is configured
+        if: env.DOCKERHUB_TOKEN != ''
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+          docker push "$DOCKERHUB_USER/devops-kt4-api:1.0"
+          docker image rm "$DOCKERHUB_USER/devops-kt4-api:1.0"
+          docker compose pull
+      - name: Pull dependencies if token is absent
+        if: env.DOCKERHUB_TOKEN == ''
+        run: |
+          echo 'Docker Hub publication skipped; testing locally built image only.'
+          docker compose pull gateway db redis
+      - name: Start and test
+        run: |
+          docker compose up -d --scale api=2 --pull never
+          bash verify.sh
+      - name: Upload real test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: architecture-check
+          path: evidence/*.txt
+      - name: Stop stack
+        if: always()
+        run: docker compose down
